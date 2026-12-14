@@ -265,7 +265,7 @@ def sample_id(filepath):
     return match.group(1)
 
 
-def split_indices_by_sample(dataset, n_folds=4, fold=0, seed=42):
+def split_indices_by_sample(dataset, n_folds=4, fold=0, seed=42, group_of=sample_id):
     """
     Cross-validation split by sample: fold ``fold`` of ``n_folds`` is the validation set.
 
@@ -282,6 +282,10 @@ def split_indices_by_sample(dataset, n_folds=4, fold=0, seed=42):
     over all folds still covers every sample once. Raises ValueError when a file name has no
     sample ID or n_folds < 2.
 
+    group_of(filepath) names the group a file belongs to: sample_id by default (fluorescent
+    names); pass another function to keep other groups together, e.g. the animal of a
+    species image (supconloss_test_old.py --split_by animal).
+
     Returns:
         train_indices, val_indices (val in a fixed shuffled order, as in split_indices_by_image)
     """
@@ -293,7 +297,7 @@ def split_indices_by_sample(dataset, n_folds=4, fold=0, seed=42):
     samples_by_folder = defaultdict(lambda: defaultdict(list))
     for idx, (filepath, _) in enumerate(dataset.samples):
         folder = Path(filepath).relative_to(dataset.data_dir).parts[0]
-        samples_by_folder[folder][sample_id(filepath)].append(idx)
+        samples_by_folder[folder][group_of(filepath)].append(idx)
 
     train_indices, val_indices = [], []
     for folder in sorted(samples_by_folder):
@@ -311,13 +315,18 @@ def split_indices_by_sample(dataset, n_folds=4, fold=0, seed=42):
     return sorted(train_indices), val_indices
 
 
-def split_indices(dataset, split="image", val_split=0.2, n_folds=4, fold=0, seed=42):
-    """split='image': split_indices_by_image; split='sample': split_indices_by_sample."""
+def split_indices(dataset, split="image", val_split=0.2, n_folds=4, fold=0, seed=42, group_of=None):
+    """
+    split='image': split_indices_by_image; split='sample': split_indices_by_sample, grouping
+    files with group_of (default sample_id). Any other split name needs group_of: it is
+    cross-validation by the groups group_of returns (e.g. split='animal').
+    """
     if split == "image":
         return split_indices_by_image(dataset, val_split=val_split, seed=seed)
-    if split == "sample":
-        return split_indices_by_sample(dataset, n_folds=n_folds, fold=fold, seed=seed)
-    raise ValueError(f"split must be 'image' or 'sample', got {split!r}")
+    if split == "sample" or group_of is not None:
+        return split_indices_by_sample(dataset, n_folds=n_folds, fold=fold, seed=seed,
+                                       group_of=group_of or sample_id)
+    raise ValueError(f"split must be 'image' or 'sample' (or give group_of), got {split!r}")
 
 
 class TransformedSubset(Dataset):
@@ -343,7 +352,8 @@ class TransformedSubset(Dataset):
 
 
 def generate_dataloaders(dataset, num_workers=2, batch_size=32, val_split=0.2,
-                         train_transform=None, val_transform=None, split="image", n_folds=4, fold=0):
+                         train_transform=None, val_transform=None, split="image", n_folds=4, fold=0,
+                         group_of=None):
     """
     Split dataset into train/val by image (or by sample) and create DataLoaders.
 
@@ -354,6 +364,8 @@ def generate_dataloaders(dataset, num_workers=2, batch_size=32, val_split=0.2,
         val_split: Fraction of images (per folder) for validation (split='image' only)
         split, n_folds, fold: split='sample' validates on fold ``fold`` of ``n_folds``
             cross-validation folds of whole samples (see split_indices_by_sample)
+        group_of: with a split other than 'image', the function that names each file's
+            group (default sample_id); e.g. split='animal' with an animal-ID function
         train_transform: Transforms for training images only (put random
             augmentation here)
         val_transform: Transforms for validation images only (resize/normalize,
@@ -370,10 +382,11 @@ def generate_dataloaders(dataset, num_workers=2, batch_size=32, val_split=0.2,
     
     # Split by image (or sample), not by file: quadrants of one image must not straddle train/val
     train_indices, val_indices = split_indices(dataset, split=split, val_split=val_split,
-                                               n_folds=n_folds, fold=fold, seed=42)
-    if split == "sample":
-        val_samples = sorted({sample_id(dataset.samples[i][0]) for i in val_indices})
-        print(f"Validation fold {fold} of {n_folds}: samples {', '.join(val_samples)}")
+                                               n_folds=n_folds, fold=fold, seed=42, group_of=group_of)
+    if split != "image":
+        group_of = group_of or sample_id
+        val_groups = sorted({group_of(dataset.samples[i][0]) for i in val_indices})
+        print(f"Validation fold {fold} of {n_folds}: {split}s {', '.join(val_groups)}")
     train_dataset = TransformedSubset(dataset, train_indices, train_transform)
     val_dataset = TransformedSubset(dataset, val_indices, val_transform)
     

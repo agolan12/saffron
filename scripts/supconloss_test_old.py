@@ -19,6 +19,7 @@ from saffron.io import data_io
 from saffron.data.datasets import (MicrogliaDataset, generate_dataloaders, load_image, image_shape, IMAGE_SUFFIXES,
                                    sample_id)
 from pool_folds import summarize, write_predictions, balanced_accuracy
+from build_metadata import animal_id
 from saffron.data import data_processing
 from saffron.models.torch_models import MicrogliaCNN
 from saffron.models.loss_functions import SupConLoss
@@ -238,6 +239,7 @@ def device_check(req_dev):
 def make_dataloaders(batch_size=32, equalize=False, li_threshold=False, classes="all",
                      data_dir=DEFAULT_DATA_DIR, li_settings=None, binarize=False, image_size=512,
                      split="image", n_folds=4, fold=0):
+    group_of = group_function(split, data_dir)
 
     # Optional first step for both training and validation, applied to the image as stored
     # (before resizing and augmentation), so the brightness shortcut is removed at the source.
@@ -323,16 +325,29 @@ def make_dataloaders(batch_size=32, equalize=False, li_threshold=False, classes=
     data_train, data_val = generate_dataloaders(
         microglia_dataset, num_workers=2, batch_size=batch_size,
         train_transform=train_transforms, val_transform=val_transforms,
-        split=split, n_folds=n_folds, fold=fold,
+        split=split, n_folds=n_folds, fold=fold, group_of=group_of,
     )
     if species_labels:
         _, species_val = generate_dataloaders(
             species_dataset, num_workers=2, batch_size=batch_size,
             train_transform=train_transforms, val_transform=val_transforms,
-            split=split, n_folds=n_folds, fold=fold,
+            split=split, n_folds=n_folds, fold=fold, group_of=group_of,
         )
 
     return data_train, data_val, species_val
+
+
+def group_function(split, data_dir):
+    """
+    What keeps files together in cross-validation: sample_id for --split_by sample (fluorescent
+    names), the animal from the file name for --split_by animal (species data, build_metadata.py),
+    None for --split_by image.
+    """
+    if split == "animal":
+        return lambda filepath: animal_id(filepath, data_dir)
+    if split == "sample":
+        return sample_id
+    return None
 
 
 def visualize_embeddings(
@@ -473,15 +488,16 @@ def evaluate(model, embedding_model, data_val, loss_func, device):
     }
 
 
-def report_validation(result, data_val, class_names, stage, run_name, classes, data_dir, fold):
+def report_validation(result, data_val, class_names, stage, run_name, classes, data_dir, fold, split="image"):
     """Print the validation result of the last epoch of a stage and save it to predictions/<run>_stage<n>.csv."""
     subset = data_val.dataset                    # TransformedSubset: its indices are in data_val order
     dataset = subset.dataset
     rows = []
     for index, true, predicted in zip(subset.indices, result["true"], result["predicted"]):
         path = Path(dataset.samples[index][0])
+        # The "sample" column holds the group kept together: the animal with --split_by animal
         try:
-            sample = sample_id(path)
+            sample = animal_id(path, dataset.data_dir) if split == "animal" else sample_id(path)
         except ValueError:                       # file names without a sample ID (species data)
             sample = "(none)"
         rows.append({"file": str(path.relative_to(dataset.data_dir)), "sample": sample,
@@ -719,10 +735,11 @@ if __name__ == "__main__":
 					     "frozen. Default: both FC layers train (the original).")
     parser.add_argument("--split_by",
 					default="image",
-					choices=["image", "sample"],
+					choices=["image", "sample", "animal"],
 					help="image: 20%% of each folder's images for validation (the original). sample: "
 					     "cross-validation by sample (all fields of a sample on one side); use with "
-					     "--n_folds and --fold.")
+					     "--n_folds and --fold. animal: the same for the species data, by the animal "
+					     "named in the file (build_metadata.animal_id), e.g. mice vs rat.")
     parser.add_argument("--n_folds",
 					default=4,
 					type=int,
@@ -844,7 +861,8 @@ if __name__ == "__main__":
     torch.save(model.state_dict(), stage1_path)
     print(f"[+] Stage 1 weights saved to {stage1_path}")
     if last_result is not None:
-        report_validation(last_result, data_val, class_names, 1, run_name, args.classes, args.data_dir, args.fold)
+        report_validation(last_result, data_val, class_names, 1, run_name, args.classes, args.data_dir, args.fold,
+                          args.split_by)
 
     # --- Stage 2: Freeze backbone, fine-tune head ---
     print("[+] Stage 2: Fine-tuning classifier head")
@@ -878,7 +896,8 @@ if __name__ == "__main__":
     torch.save(model.state_dict(), final_path)
     print(f"[+] Final weights saved to {final_path}")
     if last_result is not None:
-        report_validation(last_result, data_val, class_names, 2, run_name, args.classes, args.data_dir, args.fold)
+        report_validation(last_result, data_val, class_names, 2, run_name, args.classes, args.data_dir, args.fold,
+                          args.split_by)
 
     # --- Final embeddings ---
     print("[+] Generating final embeddings")

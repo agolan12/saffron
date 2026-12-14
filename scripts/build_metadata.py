@@ -136,6 +136,26 @@ def parse_name(path, data_dir):
     return row
 
 
+def animal_id(path, data_dir):
+    """
+    The animal of one species image, read from its name as in the metadata.csv "animal" column
+    (e.g. mouse_p12_fs1, rat_p70_m3). Used by supconloss_test_old.py and shortcut_baseline.py
+    --split_by animal to keep all images of one animal on the same side of the split.
+
+    Unlike parse_name, it does not fall back to extract_animal_id (which groups many files by
+    imaging date instead of animal): a name without a recognised animal raises ValueError.
+    """
+    path, data_dir = Path(path), Path(data_dir)
+    row = parse_name(path, data_dir)
+    tokens = path.stem.split("_")
+    if tokens[-1] in QUADRANTS:
+        tokens.pop()
+    animal = find_animal(row, tokens)
+    if not animal:
+        raise ValueError(f"no animal ID in {path.name!r} (species {row['species']!r}, age {row['age']!r})")
+    return animal
+
+
 def template(name):
     """'20230326_mouse_fs1_60x_TL' -> '#_mouse_fs#_#x_TL': the shape of a name without its numbers."""
     return re.sub(r"\d+", "#", name)
